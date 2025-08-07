@@ -197,3 +197,81 @@
 (define-read-only (get-next-action-id)
   (var-get next-action-id)
 )
+
+(define-map attorney-stats
+  { attorney: principal }
+  {
+    total-actions: uint,
+    successful-actions: uint,
+    total-value-managed: uint,
+    first-appointment-block: uint,
+    grantor-count: uint,
+    average-rating: uint
+  }
+)
+
+(define-map grantor-feedback
+  { grantor: principal, attorney: principal }
+  {
+    rating: uint,
+    feedback-block: uint,
+    relationship-duration: uint
+  }
+)
+
+(define-read-only (get-attorney-stats (attorney principal))
+  (map-get? attorney-stats { attorney: attorney })
+)
+
+(define-read-only (calculate-success-rate (attorney principal))
+  (match (map-get? attorney-stats { attorney: attorney })
+    stats (if (> (get total-actions stats) u0)
+      (/ (* (get successful-actions stats) u100) (get total-actions stats))
+      u0)
+    u0
+  )
+)
+
+(define-read-only (get-attorney-rating (attorney principal))
+  (match (map-get? attorney-stats { attorney: attorney })
+    stats (get average-rating stats)
+    u0
+  )
+)
+
+(define-public (record-attorney-action (attorney principal) (success bool) (value uint))
+  (let (
+    (current-stats (default-to 
+      { total-actions: u0, successful-actions: u0, total-value-managed: u0, 
+        first-appointment-block: stacks-block-height, grantor-count: u0, average-rating: u0 }
+      (map-get? attorney-stats { attorney: attorney })
+    ))
+  )
+    (map-set attorney-stats { attorney: attorney } {
+      total-actions: (+ (get total-actions current-stats) u1),
+      successful-actions: (+ (get successful-actions current-stats) (if success u1 u0)),
+      total-value-managed: (+ (get total-value-managed current-stats) value),
+      first-appointment-block: (get first-appointment-block current-stats),
+      grantor-count: (get grantor-count current-stats),
+      average-rating: (get average-rating current-stats)
+    })
+    (ok true)
+  )
+)
+
+(define-public (submit-attorney-rating (attorney principal) (rating uint))
+  (let (
+    (attorney-key { grantor: tx-sender, attorney: attorney })
+    (feedback-key { grantor: tx-sender, attorney: attorney })
+  )
+    (asserts! (is-some (map-get? attorneys attorney-key)) ERR_ATTORNEY_NOT_FOUND)
+    (asserts! (and (>= rating u1) (<= rating u5)) ERR_INVALID_AMOUNT)
+    
+    (map-set grantor-feedback feedback-key {
+      rating: rating,
+      feedback-block: stacks-block-height,
+      relationship-duration: u0
+    })
+    (ok true)
+  )
+)
