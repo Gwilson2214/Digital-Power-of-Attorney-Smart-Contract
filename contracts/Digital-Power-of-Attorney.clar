@@ -9,6 +9,12 @@
 (define-constant ERR_ALREADY_EXISTS (err u408))
 (define-constant ERR_SELF_APPOINTMENT (err u409))
 
+(define-constant ERR_CONTRACT_PAUSED (err u410))
+(define-constant ERR_ATTORNEY_PAUSED (err u411))
+
+(define-data-var global-pause bool false)
+(define-data-var global-pause-block uint u0)
+
 (define-map attorneys
   { grantor: principal, attorney: principal }
   {
@@ -271,6 +277,89 @@
       rating: rating,
       feedback-block: stacks-block-height,
       relationship-duration: u0
+    })
+    (ok true)
+  )
+)
+
+
+
+(define-map attorney-pause-status
+  { grantor: principal, attorney: principal }
+  {
+    paused: bool,
+    pause-block: uint,
+    pause-reason: (string-ascii 50)
+  }
+)
+
+(define-read-only (is-globally-paused)
+  (var-get global-pause)
+)
+
+(define-read-only (is-attorney-paused (grantor principal) (attorney principal))
+  (match (map-get? attorney-pause-status { grantor: grantor, attorney: attorney })
+    pause-data (get paused pause-data)
+    false
+  )
+)
+
+(define-read-only (get-attorney-pause-info (grantor principal) (attorney principal))
+  (map-get? attorney-pause-status { grantor: grantor, attorney: attorney })
+)
+
+(define-read-only (get-global-pause-info)
+  { paused: (var-get global-pause), pause-block: (var-get global-pause-block) }
+)
+
+(define-private (check-pause-status (grantor principal) (attorney principal))
+  (begin
+    (asserts! (not (var-get global-pause)) ERR_CONTRACT_PAUSED)
+    (asserts! (not (is-attorney-paused grantor attorney)) ERR_ATTORNEY_PAUSED)
+    (ok true)
+  )
+)
+
+(define-public (emergency-pause)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (var-set global-pause true)
+    (var-set global-pause-block stacks-block-height)
+    (ok true)
+  )
+)
+
+(define-public (emergency-unpause)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (var-set global-pause false)
+    (ok true)
+  )
+)
+
+(define-public (pause-attorney (attorney principal) (reason (string-ascii 50)))
+  (let (
+    (pause-key { grantor: tx-sender, attorney: attorney })
+  )
+    (asserts! (is-some (map-get? attorneys pause-key)) ERR_ATTORNEY_NOT_FOUND)
+    (map-set attorney-pause-status pause-key {
+      paused: true,
+      pause-block: stacks-block-height,
+      pause-reason: reason
+    })
+    (ok true)
+  )
+)
+
+(define-public (unpause-attorney (attorney principal))
+  (let (
+    (pause-key { grantor: tx-sender, attorney: attorney })
+  )
+    (asserts! (is-some (map-get? attorneys pause-key)) ERR_ATTORNEY_NOT_FOUND)
+    (map-set attorney-pause-status pause-key {
+      paused: false,
+      pause-block: u0,
+      pause-reason: ""
     })
     (ok true)
   )
