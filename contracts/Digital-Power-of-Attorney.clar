@@ -12,6 +12,11 @@
 (define-constant ERR_CONTRACT_PAUSED (err u410))
 (define-constant ERR_ATTORNEY_PAUSED (err u411))
 
+(define-constant ERR_MULTISIG_REQUIRED (err u412))
+(define-constant ERR_ALREADY_APPROVED (err u413))
+(define-constant ERR_PENDING_TX_NOT_FOUND (err u414))
+(define-constant ERR_INSUFFICIENT_APPROVALS (err u415))
+
 (define-data-var global-pause bool false)
 (define-data-var global-pause-block uint u0)
 
@@ -361,6 +366,104 @@
       pause-block: u0,
       pause-reason: ""
     })
+    (ok true)
+  )
+)
+
+(define-map multisig-config
+  { grantor: principal }
+  { threshold-amount: uint, required-approvals: uint, enabled: bool }
+)
+
+(define-map pending-multisig-transfers
+  { grantor: principal, tx-id: uint }
+  { recipient: principal, amount: uint, approvals: uint, executed: bool, created-block: uint }
+)
+
+(define-map multisig-approvals
+  { grantor: principal, tx-id: uint, attorney: principal }
+  { approved: bool, approval-block: uint }
+)
+
+(define-data-var next-multisig-tx-id uint u0)
+
+(define-read-only (get-multisig-config (grantor principal))
+  (map-get? multisig-config { grantor: grantor })
+)
+
+(define-read-only (get-pending-transfer (grantor principal) (tx-id uint))
+  (map-get? pending-multisig-transfers { grantor: grantor, tx-id: tx-id })
+)
+
+(define-read-only (has-approved (grantor principal) (tx-id uint) (attorney principal))
+  (match (map-get? multisig-approvals { grantor: grantor, tx-id: tx-id, attorney: attorney })
+    approval (get approved approval)
+    false
+  )
+)
+
+(define-public (enable-multisig (threshold-amount uint) (required-approvals uint))
+  (begin
+    (asserts! (> threshold-amount u0) ERR_INVALID_AMOUNT)
+    (asserts! (>= required-approvals u2) ERR_INVALID_AMOUNT)
+    (map-set multisig-config { grantor: tx-sender }
+      { threshold-amount: threshold-amount, required-approvals: required-approvals, enabled: true })
+    (ok true)
+  )
+)
+
+(define-public (disable-multisig)
+  (begin
+    (map-set multisig-config { grantor: tx-sender }
+      { threshold-amount: u0, required-approvals: u0, enabled: false })
+    (ok true)
+  )
+)
+
+(define-public (propose-multisig-transfer (grantor principal) (recipient principal) (amount uint))
+  (let (
+    (attorney-key { grantor: grantor, attorney: tx-sender })
+    (attorney-data (unwrap! (map-get? attorneys attorney-key) ERR_ATTORNEY_NOT_FOUND))
+    (config (unwrap! (map-get? multisig-config { grantor: grantor }) ERR_MULTISIG_REQUIRED))
+    (tx-id (var-get next-multisig-tx-id))
+  )
+    (asserts! (get active attorney-data) ERR_ATTORNEY_EXPIRED)
+    (asserts! (> (get expiry-block attorney-data) stacks-block-height) ERR_ATTORNEY_EXPIRED)
+    (asserts! (get enabled config) ERR_MULTISIG_REQUIRED)
+    (asserts! (>= amount (get threshold-amount config)) ERR_MULTISIG_REQUIRED)
+    (map-set pending-multisig-transfers { grantor: grantor, tx-id: tx-id }
+      { recipient: recipient, amount: amount, approvals: u0, executed: false, created-block: stacks-block-height })
+    (var-set next-multisig-tx-id (+ tx-id u1))
+    (ok tx-id)
+  )
+)
+
+(define-public (approve-multisig-transfer (grantor principal) (tx-id uint))
+  (let (
+    (attorney-key { grantor: grantor, attorney: tx-sender })
+    (transfer-data (unwrap! (map-get? pending-multisig-transfers { grantor: grantor, tx-id: tx-id }) ERR_PENDING_TX_NOT_FOUND))
+  )
+    (asserts! (is-some (map-get? attorneys attorney-key)) ERR_ATTORNEY_NOT_FOUND)
+    (asserts! (not (has-approved grantor tx-id tx-sender)) ERR_ALREADY_APPROVED)
+    (asserts! (not (get executed transfer-data)) ERR_PENDING_TX_NOT_FOUND)
+    (map-set multisig-approvals { grantor: grantor, tx-id: tx-id, attorney: tx-sender }
+      { approved: true, approval-block: stacks-block-height })
+    (map-set pending-multisig-transfers { grantor: grantor, tx-id: tx-id }
+      (merge transfer-data { approvals: (+ (get approvals transfer-data) u1) }))
+    (ok true)
+  )
+)
+
+(define-public (execute-multisig-transfer (grantor principal) (tx-id uint))
+  (let (
+    (config (unwrap! (map-get? multisig-config { grantor: grantor }) ERR_MULTISIG_REQUIRED))
+    (transfer-data (unwrap! (map-get? pending-multisig-transfers { grantor: grantor, tx-id: tx-id }) ERR_PENDING_TX_NOT_FOUND))
+  )
+    (asserts! (not (get executed transfer-data)) ERR_PENDING_TX_NOT_FOUND)
+    (asserts! (>= (get approvals transfer-data) (get required-approvals config)) ERR_INSUFFICIENT_APPROVALS)
+    (try! (stx-transfer? (get amount transfer-data) grantor (get recipient transfer-data)))
+    (map-set pending-multisig-transfers { grantor: grantor, tx-id: tx-id }
+      (merge transfer-data { executed: true }))
     (ok true)
   )
 )
