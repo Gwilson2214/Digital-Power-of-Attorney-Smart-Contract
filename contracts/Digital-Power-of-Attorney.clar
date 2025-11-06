@@ -467,3 +467,75 @@
     (ok true)
   )
 )
+
+(define-constant ERR_SCHEDULE_NOT_ACTIVE (err u416))
+
+(define-map scheduled-attorneys
+  { grantor: principal, schedule-id: uint }
+  {
+    attorney: principal,
+    spending-limit: uint,
+    duration-blocks: uint,
+    activation-block: uint,
+    created-at: uint,
+    activated: bool,
+    cancelled: bool
+  }
+)
+
+(define-data-var next-schedule-id uint u0)
+
+(define-read-only (get-scheduled-attorney (grantor principal) (schedule-id uint))
+  (map-get? scheduled-attorneys { grantor: grantor, schedule-id: schedule-id })
+)
+
+(define-read-only (is-schedule-ready (grantor principal) (schedule-id uint))
+  (match (map-get? scheduled-attorneys { grantor: grantor, schedule-id: schedule-id })
+    schedule-data (and
+      (not (get activated schedule-data))
+      (not (get cancelled schedule-data))
+      (>= stacks-block-height (get activation-block schedule-data))
+    )
+    false
+  )
+)
+
+(define-public (schedule-attorney (attorney principal) (spending-limit uint) (duration-blocks uint) (activation-block uint))
+  (let (
+    (schedule-id (var-get next-schedule-id))
+  )
+    (asserts! (not (is-eq tx-sender attorney)) ERR_SELF_APPOINTMENT)
+    (asserts! (> spending-limit u0) ERR_INVALID_AMOUNT)
+    (asserts! (> duration-blocks u0) ERR_INVALID_EXPIRY)
+    (asserts! (> activation-block stacks-block-height) ERR_INVALID_EXPIRY)
+    
+    (map-set scheduled-attorneys { grantor: tx-sender, schedule-id: schedule-id } {
+      attorney: attorney,
+      spending-limit: spending-limit,
+      duration-blocks: duration-blocks,
+      activation-block: activation-block,
+      created-at: stacks-block-height,
+      activated: false,
+      cancelled: false
+    })
+    
+    (var-set next-schedule-id (+ schedule-id u1))
+    (ok schedule-id)
+  )
+)
+
+(define-public (activate-scheduled-attorney (grantor principal) (schedule-id uint))
+  (let (
+    (schedule-data (unwrap! (map-get? scheduled-attorneys { grantor: grantor, schedule-id: schedule-id }) ERR_ATTORNEY_NOT_FOUND))
+    (attorney-key { grantor: grantor, attorney: (get attorney schedule-data) })
+  )
+    (asserts! (is-schedule-ready grantor schedule-id) ERR_SCHEDULE_NOT_ACTIVE)
+    (asserts! (is-none (map-get? attorneys attorney-key)) ERR_ALREADY_EXISTS)
+    
+    (try! (grant-power-of-attorney (get attorney schedule-data) (get spending-limit schedule-data) (get duration-blocks schedule-data)))
+    
+    (map-set scheduled-attorneys { grantor: grantor, schedule-id: schedule-id }
+      (merge schedule-data { activated: true }))
+    (ok true)
+  )
+)
